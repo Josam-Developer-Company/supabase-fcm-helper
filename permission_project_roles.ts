@@ -3,7 +3,9 @@ export function validateProjectPermissions(value: unknown): void {
   const booleans=['events_create','events_share','availability_share','polls_create','members_invite','members_remove','groups_manage','project_edit','permissions_manage'];
   if(!value || typeof value!=='object' || Array.isArray(value))throw new Error('Invalid permissions');
   const p=value as Record<string,unknown>;
-  if(Object.keys(p).length!==15 || booleans.some(k=>typeof p[k]!=='boolean') || Object.entries(choices).some(([k,v])=>!v.includes(p[k] as string)))throw new Error('Invalid permissions');
+  const hasRepertoirePermission = Object.hasOwn(p, 'repertoire_edit_songs');
+  if ((hasRepertoirePermission && typeof p.repertoire_edit_songs !== 'boolean') ||
+      Object.keys(p).length !== (hasRepertoirePermission ? 16 : 15) || booleans.some(k=>typeof p[k]!=='boolean') || Object.entries(choices).some(([k,v])=>!v.includes(p[k] as string)))throw new Error('Invalid permissions');
 }
 export type Invite = { email: string; role?: number; permissions?: Record<string, unknown> };
 
@@ -37,11 +39,18 @@ export function normalizeProjectGroups(groups: any[]): void {
         throw new Error('Invalid invitation email');
       }
       const email = invite.email.trim().toLowerCase();
-      if(invite.permissions!==undefined) {
-        validateProjectPermissions(invite.permissions);
-        const previous=permissionsByEmail.get(email);
-        if(previous && Object.keys(previous).some(k=>previous[k]!==invite.permissions![k]))throw new Error('Conflicting invitation permissions');
-        permissionsByEmail.set(email,invite.permissions);
+      if (invite.permissions !== undefined) {
+        const permissions = invite.permissions;
+        validateProjectPermissions(permissions);
+        const previous = permissionsByEmail.get(email);
+        if (previous && (
+          (previous.repertoire_edit_songs === true) !== (permissions.repertoire_edit_songs === true) ||
+          Object.keys(previous).some(k =>
+            k !== 'repertoire_edit_songs' && previous[k] !== permissions[k])
+        )) {
+          throw new Error('Conflicting invitation permissions');
+        }
+        permissionsByEmail.set(email, { ...previous, ...permissions });
       }
       if (invite.role !== undefined) {
         validateRole(invite.role);

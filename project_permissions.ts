@@ -15,6 +15,7 @@ export type ProjectPermissions = {
   members_remove: boolean;
   groups_manage: boolean;
   project_edit: boolean;
+  repertoire_edit_songs?: boolean;
   permissions_manage: boolean;
 };
 export type PermissionContext = {
