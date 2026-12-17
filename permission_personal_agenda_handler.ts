@@ -241,6 +241,19 @@ export function createPersonalAgendaHandler(
         );
       }
       const page = rows.slice(0, 50);
+      const eventPage = page.filter((entry) => entry.type === 1 || entry.type === 2);
+      if (eventPage.length) {
+        const { data: details, error } = await admin.rpc("get_entry_shared_details", {
+          p_entry_ids: eventPage.map((entry) => entry.id),
+        });
+        if (error) throw new AgendaError("Event details unavailable", 503);
+        for (const entry of eventPage) {
+          const saved = details?.[entry.id];
+          if (saved && saved.project_id === entry.project_id && saved.type === entry.type) {
+            entry.shared_event_details = saved.details;
+          }
+        }
+      }
       const personalIds = page.filter((e) =>
         e.project_id == null && e.user_id === user.id && e.type === 0
       ).map((e) => e.id);
