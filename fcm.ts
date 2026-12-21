@@ -35,6 +35,7 @@ interface PushPayload {
   titleKey: string;
   bodyKey: string;
   params?: Record<string, string>;
+  englishParams?: Record<string, string>;
   link?: string;
   tag?: string;
   ttlSeconds?: number;
@@ -229,6 +230,7 @@ export async function sendPushToUser(
             titleKey: payload.titleKey,
             bodyKey: payload.bodyKey,
             ...(payload.params ?? {}),
+            ...(lang === 'en' ? payload.englishParams : undefined),
             lang: lang === 'en' ? 'en' : 'it',
             ...(payload.link ? { link: payload.link } : {}),
             ...(payload.tag ? { tag: payload.tag } : {}),
