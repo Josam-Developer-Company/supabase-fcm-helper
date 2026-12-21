@@ -7,7 +7,7 @@ const operationTitles = {
 } as const;
 
 type Operation =
-  & { requestId: string; name?: string | null }
+  & { name?: string | null }
   & (
     | { kind: "profile_created" | "profile_updated" | "account_deleted" }
     | { kind: "project_created"; groups: number; invites: number }
@@ -25,12 +25,6 @@ function escapeHtml(text: string): string {
 
 function oneLine(text: string, limit: number): string {
   return Array.from(text.replace(/\s+/gu, " ").trim()).slice(0, limit).join("");
-}
-
-function reference(prefix: string, requestId: string): string {
-  return `Rif. ${prefix}-${
-    requestId.replaceAll("-", "").slice(0, 12).toUpperCase()
-  }`;
 }
 
 export function formatOperationNotification(operation: Operation): string {
@@ -59,7 +53,6 @@ export function formatOperationNotification(operation: Operation): string {
       details.push("Cancellazione volontaria");
       break;
   }
-  details.push(reference("OP", operation.requestId));
 
   return [
     `<b>${title}</b>`,
@@ -69,7 +62,6 @@ export function formatOperationNotification(operation: Operation): string {
 }
 
 export function formatQuickFeedback(input: {
-  requestId: string;
   message: string;
   platform?: string;
   version?: string;
@@ -83,7 +75,6 @@ export function formatQuickFeedback(input: {
     "<b>💬 Nuovo feedback</b>",
     escapeHtml(metadata),
     `<blockquote>${escapeHtml(input.message)}</blockquote>`,
-    reference("FB", input.requestId),
   ].filter(Boolean).join("\n");
 }
 
@@ -117,7 +108,7 @@ export async function sendTelegramNotification(text: string): Promise<void> {
 }
 
 export async function notifyTelegramOperation(
-  operation: Operation,
+  operation: Operation & { requestId: string },
 ): Promise<void> {
   const task = sendTelegramNotification(formatOperationNotification(operation))
     .catch(() => {
