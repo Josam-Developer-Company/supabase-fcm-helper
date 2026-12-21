@@ -63,9 +63,11 @@ export function formatOperationNotification(operation: Operation): string {
 
 export function formatQuickFeedback(input: {
   message: string;
+  senderName?: string | null;
   platform?: string;
   version?: string;
 }): string {
+  const senderName = oneLine(input.senderName ?? "", 160);
   const metadata = [
     oneLine(input.platform ?? "", 32),
     oneLine(input.version ?? "", 64),
@@ -73,6 +75,7 @@ export function formatQuickFeedback(input: {
     .filter(Boolean).join(" · ");
   return [
     "<b>💬 Nuovo feedback</b>",
+    `<b>Da</b> ${escapeHtml(senderName || "Nome non disponibile")}`,
     escapeHtml(metadata),
     `<blockquote>${escapeHtml(input.message)}</blockquote>`,
   ].filter(Boolean).join("\n");
