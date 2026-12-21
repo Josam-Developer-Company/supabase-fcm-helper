@@ -43,7 +43,9 @@ export function inactivityEmailHtml(options: {
   language: string;
   action?: { url: string; label: string };
   address?: { label: string; value: string };
-  notice: string;
+  notice?: string;
+  feedback?: { question: string; text: string; url: string; label: string };
+  helpLabel?: string;
 }) {
   const it = options.language !== "en";
   const title = escapeHtml(options.title), text = escapeHtml(options.text);
@@ -53,7 +55,9 @@ export function inactivityEmailHtml(options: {
   const slogan = it
     ? "I tuoi progetti. La tua musica. Un unico calendario."
     : "Your projects. Your music. One calendar.";
-  const help = it ? "Hai domande?" : "Have questions?";
+  const help = escapeHtml(
+    options.helpLabel ?? (it ? "Hai domande?" : "Have questions?"),
+  );
   const fallback = it
     ? "Se il pulsante non funziona, copia e incolla il link nel browser:"
     : "If the button does not work, copy and paste this link into your browser:";
@@ -92,6 +96,26 @@ export function inactivityEmailHtml(options: {
         </td></tr>
       </table>`
     : "";
+  const feedback = options.feedback
+    ? `<div style="margin:0 0 24px;padding-top:20px;border-top:1px solid #e5eaf1;">
+            <h2 style="margin:0 0 6px;font-size:16px;line-height:22px;color:#172338;">${
+      escapeHtml(options.feedback.question)
+    }</h2>
+            <p style="margin:0 0 8px;font-size:14px;line-height:22px;color:#465873;">${
+      escapeHtml(options.feedback.text)
+    }</p>
+            <a href="${
+      escapeHtml(options.feedback.url)
+    }" style="display:inline-block;padding:8px 0;font-size:14px;line-height:22px;font-weight:bold;color:#1459bc;text-decoration:underline;">${
+      escapeHtml(options.feedback.label)
+    }</a>
+          </div>`
+    : "";
+  const notice = options.notice
+    ? `<p style="margin:0 0 26px;font-size:12px;line-height:20px;color:#58667c;">${
+      escapeHtml(options.notice)
+    }</p>`
+    : "";
   return `<!DOCTYPE html>
 <html lang="${it ? "it" : "en"}">
 <head>
@@ -119,9 +143,8 @@ export function inactivityEmailHtml(options: {
           <p style="margin:0 0 20px;font-size:15px;line-height:25px;">${text}</p>
           ${address}
           ${button}
-          <p style="margin:0 0 26px;font-size:12px;line-height:20px;color:#58667c;">${
-    escapeHtml(options.notice)
-  }</p>
+          ${notice}
+          ${feedback}
           <p style="margin:0;font-size:13px;line-height:22px;color:#172338;">${greeting}<br><strong>${team}</strong></p>
         </td></tr>
         <tr><td class="bc-pad" style="padding:22px 34px;background-color:#f7f9fc;border-top:1px solid #e5eaf1;border-radius:0 0 14px 14px;">
