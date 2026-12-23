@@ -50,6 +50,8 @@ type Times = {
   soundcheck?: number;
   concert?: number;
   rehearsal_start?: number;
+  rehearsal_end?: number;
+  note?: string;
 };
 type Entry = {
   id: string;
@@ -60,6 +62,8 @@ type Entry = {
   confirmed?: boolean | null;
   description?: string | null;
   city?: string | null;
+  google_place_id?: string | null;
+  place_address?: string | null;
   shared_event_details?: Times | null;
 };
 type Action = "Created" | "Updated" | "Deleted";
@@ -252,4 +256,268 @@ export function eventReminderCopy(job: Reminder, now = new Date()) {
     displayBody,
     reminderBody: join(title, displayBody.replaceAll("\n", " · ")),
   };
+}
+
+// Capture only before a write protected by p_expected_updated_at. Never attach
+// this snapshot to an entry returned by the API or to a push message.
+type Source = Entry & {
+  user_id: string;
+  entries_visibility?: { user_id: string }[];
+};
+type Audience = (
+  admin: any,
+  project: string,
+  visible: string[],
+  owner: string,
+  type: number,
+) => Promise<string[]>;
+export async function beforeEventUpdate(
+  admin: any,
+  old: Source | null,
+  project: string,
+  type: number,
+  audience: Audience,
+  writingDetails: boolean,
+) {
+  if (
+    !old || ![1, 2].includes(type) || old.type !== type ||
+    old.project_id !== project || !Array.isArray(old.entries_visibility)
+  ) return null;
+  try {
+    const [ids, result] = await Promise.all([
+      audience(
+        admin,
+        project,
+        old.entries_visibility.map((v) => v.user_id),
+        old.user_id,
+        type,
+      ),
+      writingDetails
+        ? admin.rpc("get_entry_shared_details", { p_entry_ids: [old.id] })
+          .abortSignal(AbortSignal.timeout(2000))
+        : null,
+    ]);
+    if (writingDetails && (result?.error || !result?.data)) return null;
+    const record = result?.data?.[old.id];
+    if (record && (record.project_id !== project || record.type !== type)) {
+      return null;
+    }
+    return {
+      entry: old,
+      recipients: new Set(ids),
+      times: writingDetails ? record?.details ?? null : undefined,
+    };
+  } catch {
+    // Degrade to a current-only message without blocking the edit.
+    return null;
+  }
+}
+type Snapshot = Awaited<ReturnType<typeof beforeEventUpdate>>;
+type Row = [label: string, previous: string, current: string];
+const normalized = (v?: string | null) =>
+  (v ?? "").replace(/\s+/gu, " ").trim();
+const short = (str: string, max = 60) =>
+  Array.from(str).length > max ? line(str, max - 1) + "…" : str;
+const dayOf = (e: Entry) => String(e.start_date).slice(0, 10);
+const locationOf = (e: Entry) =>
+  [normalized(e.description), normalized(e.city)].filter(Boolean).join(", ");
+const changeLabels = {
+  date: ["Data", "Date"],
+  concert: ["Concerto", "Show"],
+  start: ["Inizio", "Start"],
+  venue: ["Luogo", "Venue"],
+  arrival: ["Ritrovo", "Meet"],
+  soundcheck: ["Soundcheck", "Soundcheck"],
+  end: ["Fine", "End"],
+  notes: ["Note condivise", "Shared notes"],
+};
+type Field = keyof typeof changeLabels;
+
+function changeCopy(
+  old: Entry,
+  next: Entry,
+  en: boolean,
+  now: Date,
+  statusChanged: boolean,
+  normalTitle: string,
+) {
+  const live = next.type === 1;
+  const labelOf = (k: Field) => changeLabels[k][en ? 1 : 0];
+  const a = old.shared_event_details, b = next.shared_event_details;
+  const date = dayOf(next), prev = dayOf(old);
+  const across = date.slice(0, 4) !== prev.slice(0, 4);
+  function dated(d: string) {
+    const s = pushDate(d, en, now, !across);
+    return across && !s.endsWith(d.slice(0, 4)) ? s + " " + d.slice(0, 4) : s;
+  }
+  const rows: Row[] = [];
+  const keys: Field[] = [];
+  const tbd = en ? "To be defined" : "Da definire";
+  const updated = en ? "Updated" : "Aggiornate";
+  function add(k: Field, x: string, y: string) {
+    if (x === y) return;
+    keys.push(k);
+    rows.push([labelOf(k), short(x), short(y) || tbd]);
+  }
+  add("date", dated(prev), dated(date));
+  const start = live ? clock(b?.concert) : clock(b?.rehearsal_start);
+  add(
+    live ? "concert" : "start",
+    live ? clock(a?.concert) : clock(a?.rehearsal_start),
+    start,
+  );
+  const from = locationOf(old), to = locationOf(next);
+  if (from !== to) add("venue", from, to);
+  else if (normalized(old.place_address) !== normalized(next.place_address)) {
+    add("venue", normalized(old.place_address), normalized(next.place_address));
+  } else if ((old.google_place_id ?? "") !== (next.google_place_id ?? "")) {
+    add("venue", "", en ? "Updated" : "Aggiornato");
+  }
+  if (live) {
+    add("arrival", clock(a?.arrival), clock(b?.arrival));
+    add("soundcheck", clock(a?.soundcheck), clock(b?.soundcheck));
+  } else add("end", clock(a?.rehearsal_end), clock(b?.rehearsal_end));
+  if (normalized(a?.note) !== normalized(b?.note)) {
+    add("notes", "", b?.note ? updated : (en ? "Removed" : "Rimosse"));
+  }
+  if (!rows.length) return null;
+  const single = rows.length === 1 && !statusChanged;
+  const key = keys[0];
+  const event = en ? (live ? "show" : "rehearsal") : (live ? "live" : "prova");
+  const isTime = (k: Field) => !["date", "venue", "notes"].includes(k);
+  let title = normalTitle;
+  if (single) {
+    const timeLabel = key === "arrival" || key === "soundcheck"
+      ? labelOf(key)
+      : key === "end"
+      ? (en ? "Rehearsal end" : "Fine prova")
+      : (en ? (live ? "Show time" : "Rehearsal time") : "Orario " + event);
+    const heading = key === "date"
+      ? (en
+        ? (live ? "Show date changed" : "Rehearsal date changed")
+        : "Data " + event + " modificata")
+      : key === "venue"
+      ? (en ? "Venue updated" : "Luogo " + event + " aggiornato")
+      : key === "notes"
+      ? (en ? "Shared notes updated" : "Note condivise aggiornate")
+      : timeLabel +
+        (en
+          ? (rows[0][1] ? " changed" : " set")
+          : key === "end"
+          ? (rows[0][1] ? " modificata" : " definita")
+          : (rows[0][1] ? " modificato" : " definito"));
+    title = join(
+      (key === "date"
+        ? "📅"
+        : key === "venue"
+        ? "📍"
+        : key === "notes"
+        ? "📝"
+        : key === "arrival"
+        ? "⏰"
+        : "🕐") + " " + heading,
+      line(next.projects?.nome),
+    );
+  } else if (!statusChanged && keys.every(isTime)) {
+    title = join(
+      (live ? "🎸 " : "🎵 ") +
+        (en
+          ? (live ? "Show times changed" : "Rehearsal times changed")
+          : "Orari " + event + " modificati"),
+      line(next.projects?.nome),
+    );
+  }
+  const context = join(
+    keys.includes("date") ? "" : dated(date),
+    start && !keys.includes(live ? "concert" : "start")
+      ? (en ? "At " : "Ore ") + start
+      : "",
+    keys.includes("venue")
+      ? ""
+      : short(single ? to : normalized(next.city), 40),
+  );
+  const brief = rows.slice(0, 2).map(([label, x, y], i) => {
+    const k = keys[i];
+    if (single && k === "notes") return y;
+    if (single && !x && k === "start" && y !== tbd) {
+      return (en ? "Starts at " : "Inizio alle ") + y;
+    }
+    if (single && !x && k === "venue") return y;
+    if (y === tbd) {
+      return (k === "venue" ? "📍 " : "🕐 ") + label +
+        (en ? " to be defined" : " da definire");
+    }
+    const value = !x ? y : x + " → " + y;
+    if (single && x) return value;
+    return (k === "date"
+      ? "📅 "
+      : k === "venue"
+      ? "📍 "
+      : isTime(k)
+      ? "🕐 "
+      : "") +
+      (k === "date" ? "" : label + " ") + value;
+  });
+  const n = rows.length - 2;
+  if (n > 0) {
+    brief.push(
+      "+" + n +
+        (en
+          ? (n === 1 ? " more change" : " more changes")
+          : (n === 1 ? " altra modifica" : " altre modifiche")),
+    );
+  }
+  if (context && (rows.length === 1 || (statusChanged && n === 0))) {
+    brief.unshift(context);
+  }
+  return {
+    displayTitle: title,
+    displayBody: brief.join("\n"),
+    changeContext: context,
+    changeRows: JSON.stringify(rows),
+  };
+}
+
+// One localized payload per audience. Only the intersection gets old values.
+export function updatePreviews(
+  next: Entry,
+  snapshot: Snapshot,
+  now = new Date(),
+) {
+  const current = eventPush(next, "Updated", undefined, now);
+  if (
+    !snapshot || next.project_id !== snapshot.entry.project_id ||
+    next.type !== snapshot.entry.type
+  ) return (_id: string) => current;
+  const old = {
+    ...snapshot.entry,
+    shared_event_details: snapshot.times === undefined
+      ? next.shared_event_details
+      : snapshot.times,
+  };
+  const base = eventPush(next, "Updated", old, now);
+  const status = !!base.params.confirmationChange;
+  function localized(en: boolean) {
+    const defaults = en ? base.englishParams : base.params;
+    const copy = changeCopy(old, next, en, now, status, defaults.displayTitle);
+    if (!copy) return null;
+    // Leave room for FCM metadata, token language and the navigation link.
+    const size = () =>
+      new TextEncoder().encode(
+        JSON.stringify({ ...base.params, ...copy, link: base.link }),
+      ).length;
+    if (size() > 3300) {
+      copy.changeRows = "";
+      copy.changeContext = "";
+      if (size() > 3300) copy.displayBody = short(copy.displayBody, 150);
+    }
+    return copy;
+  }
+  const it = localized(false), en = localized(true);
+  const changed = it && en
+    ? { ...base, params: { ...base.params, ...it }, englishParams: en }
+    : status
+    ? base
+    : null;
+  return (id: string) => snapshot.recipients.has(id) ? changed : current;
 }
