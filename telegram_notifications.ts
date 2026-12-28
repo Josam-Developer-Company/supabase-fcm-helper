@@ -12,6 +12,8 @@ type Operation =
     | {
       kind: "profile_created";
       access?: string;
+      accountCreatedAt?: string;
+      requestId?: string;
       total?: number | null;
       countProfiles?: () => Promise<number | null>;
     }
@@ -100,8 +102,23 @@ export function formatOperationNotification(operation: Operation): string {
   switch (operation.kind) {
     case "profile_created":
       if (operation.access) details.push("🔐 " + escapeHtml(operation.access));
+      if (operation.accountCreatedAt) {
+        const date = new Date(operation.accountCreatedAt);
+        if (Number.isFinite(date.getTime())) {
+          const registered = date.toLocaleString("it-IT", {
+            timeZone: "Europe/Rome",
+            dateStyle: "short",
+            timeStyle: "medium",
+          });
+          details.push("📅 Account creato · " + registered + " (Roma)");
+        }
+      }
       if (operation.total) {
         details.push("👥 Profili totali · " + operation.total);
+      }
+      if (operation.requestId) {
+        const code = operation.requestId.slice(0, 8).toUpperCase();
+        details.push("🔎 Richiesta · <code>" + escapeHtml(code) + "</code>");
       }
       break;
     case "profile_updated": {
