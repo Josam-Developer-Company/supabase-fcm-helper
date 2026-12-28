@@ -7,29 +7,51 @@ const operationTitles = {
 } as const;
 
 type Operation =
-  & { name?: string | null }
+  & {
+    name?: string | null;
+    total?: number | null;
+    countTotal?: () => Promise<number | null>;
+  }
   & (
     | {
       kind: "profile_created";
       access?: string;
       accountCreatedAt?: string;
       requestId?: string;
-      total?: number | null;
       countProfiles?: () => Promise<number | null>;
     }
     | {
       kind: "profile_updated";
       previousName?: string | null;
       avatarChanged?: boolean;
+      photoUpdated?: boolean;
     }
-    | { kind: "account_deleted" }
+    | {
+      kind: "account_deleted";
+      access?: string;
+      createdAt?: string;
+      deletedAt?: string;
+      projects?: number | null;
+      entries?: number | null;
+    }
     | {
       kind: "project_created";
       groups: number;
       invites: number;
+      groupNames?: string[];
+      owned?: number | null;
+      countOwned?: () => Promise<number | null>;
       creator?: string | null;
     }
-    | { kind: "project_deleted"; emails: number }
+    | {
+      kind: "project_deleted";
+      emails: number;
+      owner?: string | null;
+      createdAt?: string;
+      deletedAt?: string;
+      groups?: number;
+      members?: number;
+    }
   );
 
 declare const EdgeRuntime: { waitUntil(task: Promise<void>): void };
@@ -95,6 +117,25 @@ export function profileAccessMethod(
   return social ? "Accesso social" : "Metodo di accesso non disponibile";
 }
 
+function groupLabel(count: number) {
+  return count === 1 ? "1 gruppo" : count + " gruppi";
+}
+
+// Compare calendar dates in Rome, including days with a DST change.
+function lifetime(createdAt?: string, deletedAt?: string) {
+  if (!createdAt || !deletedAt) return;
+  const start = new Date(createdAt), end = new Date(deletedAt);
+  if (!(end >= start)) return;
+  const format = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Rome" });
+  const days =
+    (Date.parse(format.format(end)) - Date.parse(format.format(start))) /
+    86400000;
+  return {
+    date: start.toLocaleDateString("it-IT", { timeZone: "Europe/Rome" }),
+    duration: days === 1 ? "1 giorno" : days + " giorni",
+  };
+}
+
 export function formatOperationNotification(operation: Operation): string {
   const name = oneLine(operation.name ?? "", 160);
   const title = operationTitles[operation.kind];
@@ -124,9 +165,12 @@ export function formatOperationNotification(operation: Operation): string {
     case "profile_updated": {
       const before = oneLine(operation.previousName ?? "", 160);
       if (before && before !== name) {
-        details.push("Nome · " + escapeHtml(before) + " → " + escapeHtml(name));
+        details.push("📝 " + escapeHtml(before) + " → " + escapeHtml(name));
       }
-      if (operation.avatarChanged) details.push("Avatar modificato");
+      if (operation.photoUpdated) {
+        details.push("🖼️ Foto del profilo aggiornata");
+      } else if (operation.avatarChanged) details.push("🖼️ Avatar aggiornato");
+      if (!details.length) return "";
       break;
     }
     case "project_created": {
@@ -134,10 +178,16 @@ export function formatOperationNotification(operation: Operation): string {
       if (creator) {
         details.push("👤 Creato da <b>" + escapeHtml(creator) + "</b>");
       }
+      if (operation.owned === 1) {
+        details.push("🎉 Unico progetto di proprietà al momento");
+      }
+      const names = (operation.groupNames ?? []).slice(0, 6).map((n) =>
+        oneLine(n, 60)
+      ).filter(Boolean);
+      if (names.length && names.length < operation.groups) names.push("…");
       details.push(
-        operation.groups === 1
-          ? "👥 1 gruppo"
-          : "👥 " + operation.groups + " gruppi",
+        "👥 " + groupLabel(operation.groups) +
+          (names.length ? " · " + escapeHtml(names.join(", ")) : ""),
       );
       if (operation.invites > 0) {
         details.push(
@@ -146,18 +196,57 @@ export function formatOperationNotification(operation: Operation): string {
             : "✉️ " + operation.invites + " inviti richiesti",
         );
       }
+      if (operation.total != null) {
+        details.push("🎸 Progetti totali · " + operation.total);
+      }
       break;
     }
-    case "project_deleted":
+    case "project_deleted": {
+      const owner = oneLine(operation.owner ?? "", 160);
+      if (owner) {
+        details.push("👤 Eliminato da <b>" + escapeHtml(owner) + "</b>");
+      }
+      const age = lifetime(operation.createdAt, operation.deletedAt);
+      if (age) {
+        details.push("📅 Creato il " + age.date + " · Durata " + age.duration);
+      }
+      if (operation.groups != null && operation.members != null) {
+        details.push(
+          "👥 " + groupLabel(operation.groups) + " · " +
+            (operation.members === 1
+              ? "1 membro"
+              : operation.members + " membri"),
+        );
+      }
       details.push(
         operation.emails === 1
-          ? "1 email inviata"
-          : `${operation.emails} email inviate`,
+          ? "✉️ 1 email inviata"
+          : "✉️ " + operation.emails + " email inviate",
       );
+      if (operation.total != null) {
+        details.push("🎸 Progetti rimanenti · " + operation.total);
+      }
       break;
-    case "account_deleted":
+    }
+    case "account_deleted": {
       details.push("Cancellazione volontaria");
+      if (operation.access) details.push("🔐 " + escapeHtml(operation.access));
+      const age = lifetime(operation.createdAt, operation.deletedAt);
+      if (age) {
+        details.push("📅 Registrato il " + age.date);
+        details.push("⏳ Permanenza · " + age.duration);
+      }
+      if (operation.projects != null) {
+        details.push("🎸 Progetti associati · " + operation.projects);
+      }
+      if (operation.entries != null) {
+        details.push("📆 Attività associate · " + operation.entries);
+      }
+      if (operation.total != null) {
+        details.push("👥 Profili rimanenti · " + operation.total);
+      }
       break;
+    }
   }
 
   return [
@@ -171,18 +260,21 @@ export function formatQuickFeedback(input: {
   message: string;
   senderName?: string | null;
   platform?: string;
+  model?: string;
+  osVersion?: string;
   version?: string;
 }): string {
   const senderName = oneLine(input.senderName ?? "", 160);
   const metadata = [
-    oneLine(input.platform ?? "", 32),
-    oneLine(input.version ?? "", 64),
+    oneLine(input.model ?? "", 64),
+    oneLine([input.platform, input.osVersion].filter(Boolean).join(" "), 48),
+    input.version?.trim() ? "App " + oneLine(input.version, 64) : "",
   ]
     .filter(Boolean).join(" · ");
   return [
     "<b>💬 Nuovo feedback</b>",
     `<b>Da</b> ${escapeHtml(senderName || "Nome non disponibile")}`,
-    escapeHtml(metadata),
+    metadata ? "📱 " + escapeHtml(metadata) : "",
     `<blockquote>${escapeHtml(input.message)}</blockquote>`,
   ].filter(Boolean).join("\n");
 }
@@ -220,13 +312,22 @@ export async function notifyTelegramOperation(
   operation: Operation & { requestId: string },
 ): Promise<void> {
   const task = (async () => {
-    if (operation.kind === "profile_created" && operation.countProfiles) {
-      const total = await operation.countProfiles().catch(() => null);
-      return sendTelegramNotification(
-        formatOperationNotification({ ...operation, total }),
-      );
-    }
-    return sendTelegramNotification(formatOperationNotification(operation));
+    const count = operation.countTotal ??
+      (operation.kind === "profile_created"
+        ? operation.countProfiles
+        : undefined);
+    const [total, owned] = await Promise.all([
+      count ? count().catch(() => null) : operation.total,
+      operation.kind === "project_created"
+        ? operation.countOwned?.().catch(() => null)
+        : undefined,
+    ]);
+    const text = formatOperationNotification(
+      operation.kind === "project_created"
+        ? { ...operation, total, owned: owned ?? operation.owned }
+        : { ...operation, total },
+    );
+    if (text) await sendTelegramNotification(text);
   })()
     .catch(() => {
       console.warn(
