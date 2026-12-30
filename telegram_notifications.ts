@@ -9,6 +9,7 @@ const operationTitles = {
 type Operation =
   & {
     name?: string | null;
+    testAccount?: boolean;
     total?: number | null;
     countTotal?: () => Promise<number | null>;
   }
@@ -56,6 +57,30 @@ type Operation =
 
 declare const EdgeRuntime: { waitUntil(task: Promise<void>): void };
 
+// Only use the identity returned by auth.getUser(), never the display name.
+export function isTelegramTestAccount(user: {
+  email?: string;
+  email_confirmed_at?: string | null;
+}): boolean {
+  if (!user.email_confirmed_at || !user.email) return false;
+  const accounts = Deno.env.get("TELEGRAM_TEST_EMAILS") ??
+    "play-review@bandcalendar.eu";
+  const email = user.email.trim().toLowerCase();
+  return email !== "" &&
+    accounts.split(",").some((entry) => entry.trim().toLowerCase() === email);
+}
+
+function maskEmails(text: string): string {
+  return text.replace(
+    /(?<![\p{L}\p{M}\p{N}._+-])([\p{L}\p{M}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@([\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)/gu,
+    (_, local: string, domain: string) => {
+      const chars = Array.from(local);
+      const visible = chars.slice(0, Math.min(2, chars.length - 1)).join("");
+      return visible + "••••@" + domain;
+    },
+  );
+}
+
 function escapeHtml(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(
     ">",
@@ -64,7 +89,10 @@ function escapeHtml(text: string): string {
 }
 
 function oneLine(text: string, limit: number): string {
-  return Array.from(text.replace(/\s+/gu, " ").trim()).slice(0, limit).join("");
+  return Array.from(maskEmails(text).replace(/\s+/gu, " ").trim()).slice(
+    0,
+    limit,
+  ).join("");
 }
 
 // Use only after auth.getUser has validated the same bearer token.
@@ -164,8 +192,13 @@ export function formatOperationNotification(operation: Operation): string {
       break;
     case "profile_updated": {
       const before = oneLine(operation.previousName ?? "", 160);
-      if (before && before !== name) {
-        details.push("📝 " + escapeHtml(before) + " → " + escapeHtml(name));
+      // Two different addresses can have the same masked prefix.
+      if (before && operation.previousName?.trim() !== operation.name?.trim()) {
+        details.push(
+          before === name
+            ? "📝 Nome aggiornato"
+            : "📝 " + escapeHtml(before) + " → " + escapeHtml(name),
+        );
       }
       if (operation.photoUpdated) {
         details.push("🖼️ Foto del profilo aggiornata");
@@ -251,6 +284,7 @@ export function formatOperationNotification(operation: Operation): string {
 
   return [
     `<b>${title}</b>`,
+    operation.testAccount ? "<b>🧪 Account di test</b>" : "",
     name ? `<b>${escapeHtml(name)}</b>` : "",
     ...details,
   ].filter(Boolean).join("\n");
@@ -259,6 +293,8 @@ export function formatOperationNotification(operation: Operation): string {
 export function formatQuickFeedback(input: {
   message: string;
   senderName?: string | null;
+  profileLookupFailed?: boolean;
+  testAccount?: boolean;
   platform?: string;
   model?: string;
   osVersion?: string;
@@ -273,9 +309,14 @@ export function formatQuickFeedback(input: {
     .filter(Boolean).join(" · ");
   return [
     "<b>💬 Nuovo feedback</b>",
-    `<b>Da</b> ${escapeHtml(senderName || "Nome non disponibile")}`,
+    input.testAccount ? "<b>🧪 Account di test</b>" : "",
+    input.profileLookupFailed
+      ? "Errore di lettura del profilo"
+      : senderName
+      ? `<b>Da</b> ${escapeHtml(senderName)}`
+      : "Profilo non ancora completato",
     metadata ? "📱 " + escapeHtml(metadata) : "",
-    `<blockquote>${escapeHtml(input.message)}</blockquote>`,
+    `<blockquote>${escapeHtml(maskEmails(input.message))}</blockquote>`,
   ].filter(Boolean).join("\n");
 }
 
